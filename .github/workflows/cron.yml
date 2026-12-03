@@ -1,0 +1,67 @@
+name: Refresh Income Tax Feed
+
+on:
+  schedule:
+    # Every 6 hours at minute 17 (UTC). Avoid minute 0: GitHub drops many
+    # scheduled runs at the top of the hour when load is high.
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write # needed by the keepalive job to re-enable this workflow
+
+# Don't let a manual run and a scheduled run deploy at the same time
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Setup repo
+        uses: actions/checkout@v4
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Create feed
+        run: |
+          mkdir public
+          deno task run public/it-feed.xml
+          cp index.html public/
+
+      - name: Upload static files as artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public/
+
+  # Deployment job
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  # GitHub disables scheduled workflows after 60 days without commits.
+  # Re-enabling the workflow through the API on each run keeps it alive
+  # without making any commits.
+  keepalive:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    steps:
+      - name: Keep scheduled workflow enabled
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/cron.yml/enable"
